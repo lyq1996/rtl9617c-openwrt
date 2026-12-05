@@ -68,6 +68,19 @@ define Device/youhua_pt1570_h10_cu_2p5g
 endef
 TARGET_DEVICES += youhua_pt1570_h10_cu_2p5g
 
+
+define Device/youhua_pt1570_r10_4ge
+  DEVICE_VENDOR := Youhua
+  DEVICE_MODEL := PT1570-R10
+  DEVICE_VARIANT := 4GE
+  SUPPORTED_DEVICES += youhua,pt1570-r10-4ge
+  DEVICE_DTS := rtl9617c-pt1570-r10-4ge
+  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES) \
+	wpad-mbedtls kmod-rtw89-8852ce kmod-rtw89-8192xbe \
+	rtl8852ce-ap-firmware rtl8192xbe-ap-firmware
+endef
+TARGET_DEVICES += youhua_pt1570_r10_4ge
+
 define Device/tianyi_tyfza1_2p5g
   DEVICE_VENDOR := Tianyi
   DEVICE_MODEL := TYFZA1

@@ -1,6 +1,6 @@
-wifi: rtw89: preserve the RTL8192XB crystal trim on PT1570-H10-CU
+wifi: rtw89: preserve the RTL8192XB crystal trim on PT1570 boards
 
-The 2.4 GHz radio on this board uses the unit's crystal calibration.
+The 2.4 GHz radio on these boards uses the unit's crystal calibration.
 Keep the eFuse value through AP initialization. The existing factory
 calibration override still applies when a factory block is present.
 
@@ -15,13 +15,14 @@ calibration override still applies when a factory block is present.
  
  #include "chan.h"
  #include "coex.h"
-@@ -577,7 +579,8 @@
+@@ -577,7 +579,9 @@
  	efuse->valid = is_valid_ether_addr(efuse->addr);
  	rtw8192xb_efuse_parsing_tssi(rtwdev, map);
  
 -	if (rtw89_is_ap_fw(rtwdev))
 +	if (rtw89_is_ap_fw(rtwdev) &&
-+	    !of_machine_is_compatible("youhua,pt1570-h10-cu-2p5g"))
++	    !of_machine_is_compatible("youhua,pt1570-h10-cu-2p5g") &&
++	    !of_machine_is_compatible("youhua,pt1570-r10"))
  		efuse->xtal_cap = 0x7f;
  
  	cal = rtw89_factory_cal_get(rtwdev);
