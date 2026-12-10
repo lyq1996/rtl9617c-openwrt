@@ -1,0 +1,151 @@
+name: Build PT1570-H10-CU with FXS/H248
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ build-fxs ]
+    paths:
+      - '.github/workflows/build-pt1570-fxs.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: build-fxs
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex \
+            gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev \
+            libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf \
+            python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c \
+            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
+            xmlto xxd zlib1g-dev zstd rsync
+          # Rust for rtl9617c-pon-control (aarch64 musl)
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          source $HOME/.cargo/env
+          rustup target add aarch64-unknown-linux-musl
+          rustc --version
+
+      - name: Update feeds and init FXS submodule
+        run: |
+          ./scripts/feeds update -a
+          echo "=============== feeds/rtl9617c contents ==============="
+          ls -la feeds/rtl9617c/ | head -40
+          echo
+          echo "=============== init rtl9617c-fxs submodule ==============="
+          cd feeds/rtl9617c
+          git submodule update --init rtl9617c-fxs || git submodule update --init --recursive rtl9617c-fxs || true
+          echo "--- verify submodule files ---"
+          ls -la rtl9617c-fxs/ 2>/dev/null | head -20 || echo "FXS_SUBMODULE_EMPTY"
+          test -f rtl9617c-fxs/rtl9617c-fxs-h248/Makefile && echo "H248_MAKEFILE_PRESENT" || echo "H248_MAKEFILE_MISSING"
+          test -f rtl9617c-fxs/luci-app-rtl9617c-fxs/Makefile && echo "LUCI_MAKEFILE_PRESENT" || echo "LUCI_MAKEFILE_MISSING"
+          test -f rtl9617c-fxs/rtl9617c-fxs/Makefile && echo "KMOD_MAKEFILE_PRESENT" || echo "KMOD_MAKEFILE_MISSING"
+          cd ../..
+          echo
+          echo "=============== feeds install ==============="
+          ./scripts/feeds install -a
+          echo
+          echo "=============== verify symlinks ==============="
+          ls -la package/feeds/rtl9617c/ 2>/dev/null | head -40 || echo "no package/feeds/rtl9617c"
+          echo
+          echo "=============== purge kconfig cache ==============="
+          rm -f tmp/.config-package.in tmp/.config-target.in 2>/dev/null || true
+
+      - name: Configure for PT1570-H10-CU with FXS/H248
+        run: |
+          echo "CONFIG_TARGET_rtl9617c=y" > .config
+          echo "CONFIG_TARGET_rtl9617c_generic=y" >> .config
+          echo "CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1570_h10_cu_2p5g=y" >> .config
+          echo "CONFIG_TARGET_MULTI_PROFILE=n" >> .config
+          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=n" >> .config
+          echo "CONFIG_TARGET_ALL_PROFILES=n" >> .config
+          # Base LuCI + Chinese
+          echo "CONFIG_PACKAGE_luci=y" >> .config
+          echo "CONFIG_LUCI_LANG_zh_Hans=y" >> .config
+          echo "CONFIG_ALLOW_DEV_CACERT=y" >> .config
+          echo "CONFIG_ENABLE_SIGNATURE_CHECK=n" >> .config
+          # Audio / sound stack required by FXS PCM
+          echo "CONFIG_PACKAGE_audio-support=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-input-core=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-sound-core=y" >> .config
+          # FXS driver + tools
+          echo "CONFIG_PACKAGE_kmod-rtl9617c-fxs=y" >> .config
+          echo "CONFIG_PACKAGE_rtl9617c-fxs-tools=y" >> .config
+          # H.248 voice gateway daemon (fxs-h248d)
+          echo "CONFIG_PACKAGE_rtl9617c-fxs-h248=y" >> .config
+          # LuCI FXS dashboard (with H.248 tab)
+          echo "CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y" >> .config
+          echo "CONFIG_PACKAGE_luci-i18n-rtl9617c-fxs-zh-cn=y" >> .config
+
+          make defconfig
+
+          echo "=============== HARD CHECKS ==============="
+          grep -iE "fxS|fxs|h248|audio-support|sound-core" .config || echo "NO_FXS_SYMBOLS"
+          echo
+          echo "--- check each required package ---"
+          for p in kmod-rtl9617c-fxs rtl9617c-fxs-tools rtl9617c-fxs-h248 luci-app-rtl9617c-fxs audio-support; do
+            if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
+              echo "OK   ${p}"
+            else
+              echo "MISS ${p}"
+            fi
+          done
+          echo
+          echo "--- fail if core FXS/H248 missing ---"
+          grep -q "^CONFIG_PACKAGE_kmod-rtl9617c-fxs=y" .config || { echo "FATAL: kmod-rtl9617c-fxs not selected"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_rtl9617c-fxs-h248=y" .config || { echo "FATAL: rtl9617c-fxs-h248 not selected"; exit 1; }
+          echo "ALL_CORE_PACKAGES_OK"
+
+      - name: Download all sources
+        run: |
+          make download -j8 || make download -j1 V=s
+
+      - name: Build firmware
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Verify firmware contains FXS/H248
+        if: always()
+        run: |
+          echo "=============== firmware files ==============="
+          find bin/targets -name "*.itb" -exec ls -la {} \;
+          echo
+          echo "=============== check built packages ==============="
+          find bin/packages -name "*rtl9617c-fxs*" -o -name "*fxs-h248*" 2>/dev/null | head -20 || true
+          echo
+          echo "=============== built ipk list ==============="
+          ls bin/targets/rtl9617c/generic/packages/ 2>/dev/null | grep -iE "fxs|h248" || echo "NO_FXS_IPK"
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p out
+          find bin/targets -type f \( -name "*sysupgrade*" -o -name "*recovery*" -o -name "*.itb" -o -name "sha256sums" \) -exec cp -v {} out/ \; || true
+          ls -la out/
+
+      - name: Upload firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pt1570-h10-cu-fxs-firmware
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
