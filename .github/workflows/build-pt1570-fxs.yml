@@ -122,8 +122,24 @@ jobs:
           # LuCI FXS dashboard (with H.248 tab)
           echo "CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y" >> .config
           echo "CONFIG_PACKAGE_luci-i18n-rtl9617c-fxs-zh-cn=y" >> .config
+          # Disable rtl9617c-pe-offload: it contains MIPS-only asm and fails on
+          # aarch64 with "Code generation for MIPS-I is not implemented".
+          echo "# CONFIG_PACKAGE_rtl9617c-pe-offload is not set" >> .config
+          echo "# CONFIG_PACKAGE_kmod-rtl9617c-pe is not set" >> .config
 
           make defconfig
+
+          # defconfig may re-enable pe-offload through dependencies; force it off again.
+          sed -i '/CONFIG_PACKAGE_rtl9617c-pe-offload/d' .config
+          sed -i '/CONFIG_PACKAGE_kmod-rtl9617c-pe/d' .config
+          echo "# CONFIG_PACKAGE_rtl9617c-pe-offload is not set" >> .config
+          echo "# CONFIG_PACKAGE_kmod-rtl9617c-pe is not set" >> .config
+          make defconfig
+          echo "--- verify pe-offload stays disabled ---"
+          if grep -q "^CONFIG_PACKAGE_rtl9617c-pe-offload=y" .config; then
+            echo "FATAL: rtl9617c-pe-offload still enabled (MIPS asm will break aarch64 build)"; exit 1
+          fi
+          echo "PE_OFFLOAD_DISABLED_OK"
 
           echo "=============== HARD CHECKS ==============="
           grep -iE "fxS|fxs|h248|audio-support|sound-core" .config || echo "NO_FXS_SYMBOLS"
