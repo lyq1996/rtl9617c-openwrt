@@ -1,0 +1,83 @@
+From b9e566941dcda14e5375d2bd8ea47228d97a2f31 Mon Sep 17 00:00:00 2001
+From: MOSS <moss@localhost>
+Date: Fri, 11 Dec 2026 13:17:29 +0000
+Subject: [PATCH 2/2] net: bonding: implement ndo_fill_forward_path for
+ active-backup
+
+nf_flow_table_offload() resolves the hardware egress port by walking
+dev_fill_forward_path() from the route's output device.  The walk stops at
+the first device without ndo_fill_forward_path, so a flow leaving through
+a bond never reaches the physical port and stays in software even when
+that port supports offload.
+
+Add the callback for active-backup only.  It is the one mode where a flow
+has a single, stable egress port, so the forward path can name it.  The
+hashing and spreading modes (802.3ad, xor, balance-rr, alb, tlb,
+broadcast) pick a member per flow from a hash or replicate to several
+members; bond_enslave() does not even set curr_active_slave on the 802.3ad
+path.  Returning a single slave there would pin hardware-accelerated
+flows to a port the bond's own selector would not necessarily choose, and
+desynchronise the two forwarding paths.  Those modes keep falling back to
+software, which is the correct outcome.
+
+Return -1 when there is no usable active slave, which makes
+dev_fill_forward_path() give up and leaves the flow in software.
+
+Signed-off-by: MOSS <moss@localhost>
+---
+ drivers/net/bonding/bond_main.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/drivers/net/bonding/bond_main.c b/drivers/net/bonding/bond_main.c
+index 2e9e1b4..aad7a27 100644
+--- a/drivers/net/bonding/bond_main.c
++++ b/drivers/net/bonding/bond_main.c
+@@ -5936,6 +5936,37 @@ static const struct ethtool_ops bond_ethtool_ops = {
+ 	.get_ts_info		= bond_ethtool_get_ts_info,
+ };
+ 
++static int bond_fill_forward_path(struct net_device_path_ctx *ctx,
++				  struct net_device_path *path)
++{
++	struct bonding *bond = netdev_priv(ctx->dev);
++	struct slave *slave;
++
++	/* Only active-backup gives a flow one stable egress port.  The
++	 * hashing modes (802.3ad, xor, balance-rr, alb/tlb, broadcast) spread
++	 * a flow over several slaves, and bond_enslave() does not even set
++	 * curr_active_slave on the 802.3ad path, so a single forward path
++	 * cannot describe them.  Refuse rather than pin a flow to a member
++	 * the bond's own selection would not pick.
++	 */
++	if (BOND_MODE(bond) != BOND_MODE_ACTIVEBACKUP)
++		return -1;
++
++	rcu_read_lock();
++	slave = rcu_dereference(bond->curr_active_slave);
++	if (!slave || !bond_slave_is_up(slave)) {
++		rcu_read_unlock();
++		return -1;
++	}
++
++	path->type = DEV_PATH_ETHERNET;
++	path->dev = ctx->dev;
++	ctx->dev = slave->dev;
++	rcu_read_unlock();
++
++	return 0;
++}
++
+ static const struct net_device_ops bond_netdev_ops = {
+ 	.ndo_init		= bond_init,
+ 	.ndo_uninit		= bond_uninit,
+@@ -5970,6 +6001,7 @@ static const struct net_device_ops bond_netdev_ops = {
+ 	.ndo_xdp_get_xmit_slave = bond_xdp_get_xmit_slave,
+ 	.ndo_hwtstamp_get	= bond_hwtstamp_get,
+ 	.ndo_hwtstamp_set	= bond_hwtstamp_set,
++	.ndo_fill_forward_path	= bond_fill_forward_path,
+ };
+ 
+ static const struct device_type bond_type = {
+-- 
+2.43.0
+

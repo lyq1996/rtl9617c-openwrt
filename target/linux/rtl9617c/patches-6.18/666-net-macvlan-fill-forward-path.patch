@@ -1,0 +1,70 @@
+From 6ac078f4e3c76f721c7b432c83c8f57837258bdd Mon Sep 17 00:00:00 2001
+From: MOSS <moss@localhost>
+Date: Fri, 11 Dec 2026 13:17:05 +0000
+Subject: [PATCH 1/2] net: macvlan: implement ndo_fill_forward_path
+
+nf_flow_table_offload() resolves the hardware egress port by walking
+dev_fill_forward_path() from the route's output device.  The walk stops at
+the first device without ndo_fill_forward_path, so a flow leaving through
+a macvlan never reaches the real port underneath and stays in software
+even when that port supports offload.  A PPPoE session over
+VLAN-over-macvlan is exactly that shape.
+
+Add the callback: report DEV_PATH_ETHERNET for the macvlan and continue at
+lowerdev.  macvlan does not rewrite the frame, so no encap entry is
+needed and ctx->daddr is left alone -- it carries the next-hop destination
+MAC, and downstream callbacks look that up in the FDB; overwriting it
+would silently break offload for stacks that put a bridge above or below
+the macvlan.
+
+Return -1 when the lower device is gone, which makes
+dev_fill_forward_path() give up and leaves the flow in software.
+
+Signed-off-by: MOSS <moss@localhost>
+---
+ drivers/net/macvlan.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/drivers/net/macvlan.c b/drivers/net/macvlan.c
+index c389890..f037cdc 100644
+--- a/drivers/net/macvlan.c
++++ b/drivers/net/macvlan.c
+@@ -1172,6 +1172,27 @@ static int macvlan_dev_get_iflink(const struct net_device *dev)
+ 	return READ_ONCE(vlan->lowerdev->ifindex);
+ }
+ 
++static int macvlan_dev_fill_forward_path(struct net_device_path_ctx *ctx,
++					 struct net_device_path *path)
++{
++	struct macvlan_dev *vlan = netdev_priv(ctx->dev);
++	struct net_device *lower = READ_ONCE(vlan->lowerdev);
++
++	/* lowerdev is set once before register_netdevice() and never
++	 * replaced, so READ_ONCE is enough here and matches
++	 * macvlan_dev_get_iflink().  A registered macvlan always has a lower
++	 * device; the check is only insurance.
++	 */
++	if (WARN_ON_ONCE(!lower))
++		return -1;
++
++	path->type = DEV_PATH_ETHERNET;
++	path->dev = ctx->dev;
++	ctx->dev = lower;
++
++	return 0;
++}
++
+ static const struct ethtool_ops macvlan_ethtool_ops = {
+ 	.get_link		= ethtool_op_get_link,
+ 	.get_link_ksettings	= macvlan_ethtool_get_link_ksettings,
+@@ -1204,6 +1225,7 @@ static const struct net_device_ops macvlan_netdev_ops = {
+ #endif
+ 	.ndo_get_iflink		= macvlan_dev_get_iflink,
+ 	.ndo_features_check	= passthru_features_check,
++	.ndo_fill_forward_path	= macvlan_dev_fill_forward_path,
+ 	.ndo_hwtstamp_get	= macvlan_hwtstamp_get,
+ 	.ndo_hwtstamp_set	= macvlan_hwtstamp_set,
+ };
+-- 
+2.43.0
+
